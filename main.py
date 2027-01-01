@@ -1,7 +1,9 @@
 
 import os
 import logging
+import hmac
 import anthropic
+from aiohttp import web
 
 from telegram import Update
 from telegram.ext import (
@@ -21,8 +23,12 @@ logger = logging.getLogger(__name__)
 
 API_KEY = os.getenv("ANTHROPIC_API_KEY")
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
+WEBHOOK_SECRET = os.getenv("IIKO_WEBHOOK_AUTH_TOKEN")
+PORT = int(os.getenv("PORT", "8080"))
 
 claude = anthropic.AsyncAnthropic(api_key=API_KEY) if API_KEY else None
+
+web_runner = None
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -65,12 +71,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         answer = "\n".join(text_parts)
 
         if not answer:
-            logger.error(
-                "Claude вернул ответ без текстовых блоков: %s",
-                [getattr(block, "type", "unknown") for block in response.content]
-            )
             await update.message.reply_text(
-                "Claude получил запрос, но не вернул текстовый ответ."
+                "Claude не вернул текстовый ответ."
             )
             return
 
@@ -81,6 +83,59 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(
             f"Ошибка AI: {type(e).__name__}. Проверьте логи Railway."
         )
+
+
+async def iiko_webhook(request):
+    if not WEBHOOK_SECRET:
+        logger.error("Не задан IIKO_WEBHOOK_AUTH_TOKEN")
+        return web.Response(status=503, text="Webhook is not configured")
+
+    received_token = request.headers.get("Authorization", "")
+
+    if received_token.startswith("Bearer "):
+        received_token = received_token[7:]
+
+    if not hmac.compare_digest(received_token, WEBHOOK_SECRET):
+        logger.warning("Отклонён вебхук с неверной авторизацией")
+        return web.Response(status=401, text="Unauthorized")
+
+    try:
+        data = await request.json()
+    except Exception:
+        return web.Response(status=400, text="Invalid JSON")
+
+    event_type = data.get("eventType", data.get("event", "unknown"))
+    logger.info("Получен вебхук iiko. Тип события: %s", event_type)
+
+    return web.json_response({"status": "received"})
+
+
+async def health_check(request):
+    return web.json_response({"status": "ok"})
+
+
+async def start_web_server(application):
+    global web_runner
+
+    web_app = web.Application()
+    web_app.router.add_post("/iiko-webhook", iiko_webhook)
+    web_app.router.add_get("/health", health_check)
+
+    web_runner = web.AppRunner(web_app)
+    await web_runner.setup()
+
+    site = web.TCPSite(web_runner, "0.0.0.0", PORT)
+    await site.start()
+
+    logger.info("HTTP-сервер запущен на порту %s", PORT)
+
+
+async def stop_web_server(application):
+    global web_runner
+
+    if web_runner:
+        await web_runner.cleanup()
+        logger.info("HTTP-сервер остановлен")
 
 
 async def error_handler(update, context):
@@ -94,7 +149,13 @@ def main():
     if not API_KEY:
         raise RuntimeError("Не задан ANTHROPIC_API_KEY")
 
-    app = Application.builder().token(TELEGRAM_TOKEN).build()
+    app = (
+        Application.builder()
+        .token(TELEGRAM_TOKEN)
+        .post_init(start_web_server)
+        .post_shutdown(stop_web_server)
+        .build()
+    )
 
     app.add_handler(CommandHandler("start", start))
     app.add_handler(
@@ -102,10 +163,10 @@ def main():
     )
     app.add_error_handler(error_handler)
 
-    logger.info("AI-помощник ресторана Хан запущен")
-
+    logger.info("AI-помощник ресторана Хан запускается")
     app.run_polling()
 
 
 if __name__ == "__main__":
     main()
+
