@@ -40,7 +40,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     try:
         response = await claude.messages.create(
-            model="claude-sonnet-4-5",
+            model="claude-sonnet-5-5",
             max_tokens=1000,
             system="Ты опытный консультант по управлению рестораном. "
                    "Отвечай на русском языке, понятно и по делу. "
