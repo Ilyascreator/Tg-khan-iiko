@@ -1,7 +1,6 @@
 
 import os
 import logging
-import asyncio
 import anthropic
 
 from telegram import Update
@@ -42,9 +41,11 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         response = await claude.messages.create(
             model="claude-sonnet-5-5",
             max_tokens=1000,
-            system="Ты опытный консультант по управлению рестораном. "
-                   "Отвечай на русском языке, понятно и по делу. "
-                   "Не выдумывай данные о ресторане.",
+            system=(
+                "Ты опытный консультант по управлению рестораном. "
+                "Отвечай на русском языке, понятно и по делу. "
+                "Не выдумывай данные о ресторане."
+            ),
             messages=[
                 {
                     "role": "user",
@@ -53,11 +54,30 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             ]
         )
 
-        answer = response.content[0].text
-        await update.message.reply_text(answer)
+        text_parts = []
+
+        for block in response.content:
+            if getattr(block, "type", None) == "text":
+                block_text = getattr(block, "text", None)
+                if block_text:
+                    text_parts.append(block_text)
+
+        answer = "\n".join(text_parts)
+
+        if not answer:
+            logger.error(
+                "Claude вернул ответ без текстовых блоков: %s",
+                [getattr(block, "type", "unknown") for block in response.content]
+            )
+            await update.message.reply_text(
+                "Claude получил запрос, но не вернул текстовый ответ."
+            )
+            return
+
+        await update.message.reply_text(answer[:4000])
 
     except Exception as e:
-        logger.exception("Ошибка Claude API")
+        logger.exception("Ошибка Claude API: %s", e)
         await update.message.reply_text(
             f"Ошибка AI: {type(e).__name__}. Проверьте логи Railway."
         )
